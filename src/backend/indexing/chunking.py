@@ -1,21 +1,25 @@
-"""Turn extracted document text into sections and size-limited chunks."""
+"""Splits the extracted text of a document into sections, then into chunks of a manageable size."""
 import re
 from typing import Optional
 
-# Bump this whenever text extraction or chunking logic changes. Documents indexed
-# with an older version are re-chunked once at startup; otherwise nothing is redone.
-# The backend runs with auto-reload: bump it only after all other edits are saved.
+# Bump this number whenever you change how text is extracted or chunked. On startup,
+# any document indexed with an older version gets re-chunked once - nothing else is redone.
+# Careful: the backend auto-reloads, so bump this last, after all your other edits are saved.
 INDEX_VERSION = 4
 
-# "Owner: Finance | Version: 1.0", "Policy ID: HR-004 | Effective: ..." - document
-# details, not policy content, so never used as answer text.
+# Lines like "Owner: Finance | Version: 1.0" or "Policy ID: HR-004 | Effective: ..."
+# describe the document itself rather than the policy, so we never use them as answers.
 METADATA_LINE = re.compile(
     r"^(?=.*\b(?:owner|version|effective|review|policy id|document id)\b\s*:)(?=.*\|).{0,200}$",
     re.IGNORECASE,
 )
 
+# A line with no number or "#" can still be a heading, but only if it's short and
+# doesn't end like a sentence. Eight words was enough for the policy titles we've seen.
 HEADING_MAX_WORDS = 8
 
+# If a "sentence" ends in one of these, the split was wrong ("see section 5." or
+# "e.g.") and it gets joined back onto the next piece.
 SENTENCE_GLUE = re.compile(
     r"(?:^|\s)(?:\d+(?:\.\d+)*\.|e\.g\.|i\.e\.|vs\.|no\.|mr\.|mrs\.|ms\.|dr\.)$",
     re.IGNORECASE,
@@ -23,6 +27,9 @@ SENTENCE_GLUE = re.compile(
 
 
 def parse_metadata(content: str) -> dict:
+    """Reads the document's title plus owner, version, effective and review dates
+    from the header (everything above the first heading). Missing fields are just
+    left out. These lines are kept as metadata so they never turn up as an answer."""
     lines = [" ".join(line.split()).strip() for line in content.splitlines()]
     lines = [line for line in lines if line and not re.match(r"^\[PAGE \d+\]$", line)]
     metadata: dict[str, str] = {}
@@ -63,11 +70,11 @@ def _looks_like_heading_text(text: str) -> bool:
 
 
 def _match_heading(line: str) -> Optional[tuple[Optional[str], str]]:
-    """Return (section_number, title) if the line is a heading, else None.
+    """If the line is a heading, returns (section_number, title). Otherwise None.
 
-    Recognised: "5. Parental leave", "## Parental leave" and plain title-like
-    lines such as "Security expectations". Numbered sub-items like
-    "5.1 Eligible employees ..." are body paragraphs, not headings.
+    Headings can look like "5. Parental leave", "## Parental leave", or just a
+    short title-like line such as "Security expectations". Numbered sub-items
+    like "5.1 Eligible employees ..." don't count - those are body text.
     """
     markdown = re.match(r"^#{1,6}\s+(.+)$", line)
     if markdown:
@@ -84,6 +91,8 @@ def _match_heading(line: str) -> Optional[tuple[Optional[str], str]]:
 
 
 def _page_lines(content: str) -> list[tuple[int, str]]:
+    # Turns the extracted text into (page, line) pairs, using the "[PAGE n]" markers
+    # the extractor added to keep track of which page each line came from.
     lines: list[tuple[int, str]] = []
     page = 1
     for raw_line in content.splitlines():
@@ -99,8 +108,9 @@ def _page_lines(content: str) -> list[tuple[int, str]]:
 
 
 def _remove_running_headers(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
-    """Drop page headers/footers: lines in the top 3 or bottom 2 positions of a
-    page that repeat on 3+ pages (page numbers ignored, e.g. "9 / 100")."""
+    """Strips out page headers and footers. We treat a line as one if it sits in the
+    top 3 or bottom 2 lines of a page and shows up on at least 3 pages (ignoring
+    page numbers, so "9 / 100" and "10 / 100" count as the same line)."""
     by_page: dict[int, list[int]] = {}
     for index, (page, _) in enumerate(lines):
         by_page.setdefault(page, []).append(index)
@@ -117,7 +127,7 @@ def _remove_running_headers(lines: list[tuple[int, str]]) -> list[tuple[int, str
             edge_indexes.add(index)
             pages_with_key.setdefault(key(lines[index][1]), set()).add(page)
 
-    # Headers/footers are short; a long repeated paragraph is real content.
+    # Headers and footers are short. If a long paragraph repeats, it's real content.
     repeated = {
         text for text, pages in pages_with_key.items()
         if len(pages) >= 3 and len(text.split()) <= 15
@@ -129,9 +139,10 @@ def _remove_running_headers(lines: list[tuple[int, str]]) -> list[tuple[int, str
 
 
 def split_into_sections(content: str) -> list[dict]:
-    """Group lines into sections. A heading followed directly by numbered
-    sections (e.g. "POL-009 | Travel expenses" then "1. Purpose and scope")
-    becomes their parent ("part") title instead of an empty section."""
+    """Groups lines into sections. When a heading is followed straight away by
+    numbered sections (say "POL-009 | Travel expenses" and then "1. Purpose and
+    scope"), it becomes the parent ("part") title for them rather than an
+    empty section of its own."""
     metadata = parse_metadata(content)
     metadata_lines = {value for value in metadata.values() if value}
     sections: list[dict] = []
@@ -148,7 +159,7 @@ def split_into_sections(content: str) -> list[dict]:
             if current["paragraphs"]:
                 sections.append(current)
             elif current["title"] and number and not current["number"]:
-                # Empty plain heading directly above a numbered section.
+                # A plain heading with nothing under it, sitting right above a numbered section.
                 part = current["title"]
             current = {"number": number, "title": title, "part": part, "page": page, "paragraphs": []}
             continue
@@ -167,7 +178,7 @@ def split_sentences(text: str) -> list[str]:
     for part in re.split(r"(?<=[.!?])\s+", text.strip()):
         if not part:
             continue
-        # Re-join splits after "5." numbering or abbreviations such as "e.g."
+        # Glue back pieces that got split after a number like "5." or an abbreviation like "e.g."
         if sentences and SENTENCE_GLUE.search(sentences[-1]):
             sentences[-1] = f"{sentences[-1]} {part}"
         else:
@@ -176,7 +187,8 @@ def split_sentences(text: str) -> list[str]:
 
 
 def _split_long_paragraph(paragraph: str, chunk_size: int, chunk_overlap: int) -> list[str]:
-    """Split at sentence boundaries; overlap is whole trailing sentences up to chunk_overlap chars."""
+    """Splits on sentence boundaries. The overlap is made of whole sentences from the end of the
+    previous chunk, up to chunk_overlap characters."""
     pieces: list[str] = []
     current: list[str] = []
     for sentence in split_sentences(paragraph):
@@ -199,7 +211,7 @@ def chunk_paragraphs(
     chunk_size: int,
     chunk_overlap: int,
 ) -> list[tuple[int, str]]:
-    """Pack whole paragraphs into chunks; never cut a sentence in half."""
+    """Packs whole paragraphs into chunks, and never cuts a sentence in half."""
     chunks: list[tuple[int, str]] = []
     current: list[str] = []
     current_page = 1

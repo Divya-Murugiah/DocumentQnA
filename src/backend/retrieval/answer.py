@@ -1,4 +1,4 @@
-"""Cut a matched section down to the answer text and pull out quantities."""
+"""Trims a matched section down to just the answer, and pulls out any quantities."""
 import difflib
 import re
 from typing import Optional
@@ -6,8 +6,8 @@ from typing import Optional
 from indexing.chunking import split_sentences
 from retrieval.terms import term_hits
 
-# Answer sizing: return the whole section if it is short, otherwise the best
-# paragraph, otherwise a window of whole sentences around the best sentence.
+# How much to return: the whole section if it's short. If not, the best paragraph.
+# If that's still too long, a few whole sentences around the best-matching one.
 SECTION_ANSWER_MAX_CHARS = 600
 PARAGRAPH_ANSWER_MAX_CHARS = 500
 SENTENCE_WINDOW_MAX_CHARS = 400
@@ -31,6 +31,8 @@ QUANTITY_QUESTION = re.compile(
 
 
 def extract_answer(terms: list[str], section_text: str) -> str:
+    """Cuts a section down to the part that answers the question (see the limits above).
+    When two paragraphs or sentences match equally well, the earlier one wins."""
     paragraphs = [paragraph.strip() for paragraph in section_text.split("\n") if paragraph.strip()]
     if len(section_text) <= SECTION_ANSWER_MAX_CHARS:
         return "\n".join(paragraphs)
@@ -47,6 +49,8 @@ def extract_answer(terms: list[str], section_text: str) -> str:
         range(len(sentences)),
         key=lambda index: (term_hits(terms, sentences[index]), -index),
     )
+    # Grow the window one sentence at a time on each side until it's full, so the
+    # answer keeps its context instead of being one sentence on its own.
     start = end = best_index
     total = len(sentences[best_index])
     while True:
@@ -67,7 +71,7 @@ def extract_answer(terms: list[str], section_text: str) -> str:
 def is_quantity_question(query: str) -> bool:
     if QUANTITY_QUESTION.match(query):
         return True
-    # Tolerate typos such as "Howw manyy days ...".
+    # Be forgiving of typos like "Howw manyy days ...".
     words = re.findall(r"[a-z]+", query.lower())
     return (
         len(words) >= 2
@@ -77,7 +81,7 @@ def is_quantity_question(query: str) -> bool:
 
 
 def find_quantity(query: str, terms: list[str], answer: str) -> Optional[str]:
-    """For "how many / how long" questions, pull out e.g. "up to three days"."""
+    """For "how many" or "how long" questions, pulls out the amount - something like "up to three days"."""
     if not is_quantity_question(query):
         return None
     sentences = split_sentences(answer.replace("\n", " "))

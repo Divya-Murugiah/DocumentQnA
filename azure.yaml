@@ -1,0 +1,26 @@
+# Azure Developer CLI config. `azd up` sets up everything in infra/ and deploys both services.
+name: document-qna
+infra:
+  provider: bicep
+  path: infra
+services:
+  # The FastAPI backend, running on App Service (Bicep sets PLATFORM=azure for it).
+  api:
+    project: src/backend
+    language: py
+    host: appservice
+  # The React frontend, hosted on Static Web Apps.
+  web:
+    project: .
+    language: js
+    host: staticwebapp
+    dist: dist
+    hooks:
+      # Build the frontend so it talks to the deployed API (API_BASE_URL comes out of Bicep).
+      prebuild:
+        posix:
+          shell: sh
+          run: printf 'VITE_API_URL=%s\n' "$API_BASE_URL" > .env.production.local
+        windows:
+          shell: pwsh
+          run: Set-Content -Path .env.production.local -Value "VITE_API_URL=$env:API_BASE_URL"

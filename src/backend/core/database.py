@@ -1,7 +1,7 @@
-"""SQLite storage: schema, documents, sections and chunks.
+"""SQLite storage for documents, their sections and chunks.
 
-Chunking lives in indexing/chunking.py, search in retrieval/, and the job queue
-in core/jobs.py. INDEX_VERSION is defined in indexing/chunking.py.
+The chunking code is in indexing/chunking.py (that's also where INDEX_VERSION
+lives), search is in retrieval/, and the job queue is in core/jobs.py.
 """
 import json
 import logging
@@ -18,6 +18,10 @@ LOGGER = logging.getLogger("document-qna.database")
 
 
 class DocumentDatabase(JobQueueMixin):
+    """One SQLite file holds everything: documents, sections, chunks, the full-text
+    index and the job queue. Keeping it all in one file is what lets a re-upload
+    swap the old version for the new one in a single transaction."""
+
     def __init__(self, db_path: str) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -26,6 +30,8 @@ class DocumentDatabase(JobQueueMixin):
         self.ensure_columns()
 
     def _connect(self) -> sqlite3.Connection:
+        # A fresh connection per call, since the API and the worker run on different
+        # threads. The long timeout lets a reader wait out the worker's writes.
         connection = sqlite3.connect(self.db_path, timeout=30)
         connection.row_factory = sqlite3.Row
         return connection
@@ -97,6 +103,10 @@ class DocumentDatabase(JobQueueMixin):
             )
 
     def ensure_columns(self) -> None:
+        """A small home-made migration step. Databases created by older versions of
+        the app are missing some columns, so we add them here instead of making
+        people delete their data. It also rebuilds the full-text index if it was
+        created before we switched to the Porter stemmer."""
         with self._connect() as connection:
             document_columns = {
                 row["name"]
@@ -157,8 +167,7 @@ class DocumentDatabase(JobQueueMixin):
                     )
                 LOGGER.info("Rebuilt chunks_fts with Porter tokenizer")
 
-    # ------------------------------------------------------------------ documents
-
+    # --- documents ---
     def find_document_by_hash(self, filename: str, content_hash: str) -> Optional[dict]:
         with self._connect() as connection:
             row = connection.execute(
@@ -179,6 +188,14 @@ class DocumentDatabase(JobQueueMixin):
         chunk_overlap: int,
         force: bool = False,
     ) -> int:
+        """Saves a document and its sections and chunks, and returns its id.
+
+        A file with the same name as an existing document is treated as a new version
+        of it: the old sections and chunks are thrown away and the new ones written
+        in the same transaction, so a search never sees half of each. Pass force=True
+        to re-chunk a document even when its content hasn't changed (used after an
+        INDEX_VERSION bump).
+        """
         existing = self.find_document_by_hash(filename, content_hash)
         if existing and existing.get("index_version") == INDEX_VERSION and not force:
             return existing["id"]
@@ -192,8 +209,8 @@ class DocumentDatabase(JobQueueMixin):
             ).fetchall()
 
             if old_rows:
-                # Update the newest row in place so the document id stays stable
-                # across re-uploads and re-indexing; drop any older duplicates.
+                # Reuse the newest row so the document keeps the same id when it's
+                # re-uploaded or re-indexed, and clean out any older duplicates.
                 document_id = old_rows[0]["id"]
                 for old_row in old_rows:
                     if old_row["stored_path"]:
@@ -231,6 +248,7 @@ class DocumentDatabase(JobQueueMixin):
 
         self._search_index.invalidate()
 
+        # Old files are only removed once the new version is safely committed.
         for old_stored_path in old_stored_paths:
             old_path = Path(old_stored_path)
             if old_path != Path(stored_path) and old_path.exists():
@@ -246,6 +264,9 @@ class DocumentDatabase(JobQueueMixin):
         chunk_size: int,
         chunk_overlap: int,
     ) -> None:
+        # We store each whole section (that's what gets shown as the answer) and the
+        # smaller chunks inside it (that's what the keyword search matches against).
+        # Every chunk points back to its section through section_id.
         chunk_index = 0
         for section_index, section in enumerate(split_into_sections(content)):
             section_text = "\n".join(text for _, text in section["paragraphs"])
@@ -274,8 +295,8 @@ class DocumentDatabase(JobQueueMixin):
                     (document_id, chunk_index, chunk_text, section["number"],
                      section["title"], page_number, section_id),
                 )
-                # Index the headings alongside the text so "study leave" finds the
-                # "Study leave" section even when the body uses other words.
+                # Headings are indexed with the text, so searching "study leave" still
+                # finds the "Study leave" section when the body words it differently.
                 fts_text = "\n".join(
                     part for part in (section["part"], section["title"], chunk_text) if part
                 )
@@ -348,12 +369,11 @@ class DocumentDatabase(JobQueueMixin):
         self._search_index.invalidate()
         return dict(row)
 
-    # ------------------------------------------------------------------ search
-
+    # --- search ---
     @staticmethod
     def normalize_query(query: str) -> list[str]:
         return normalize_query(query)
 
     def search(self, query: str, limit: int = 10) -> tuple[list[dict], list[str]]:
-        """Return (results, missing_terms). See retrieval.search.SearchIndex.search."""
+        """Returns (results, missing_terms). The real work is in retrieval.search.SearchIndex.search."""
         return self._search_index.search(query, limit)

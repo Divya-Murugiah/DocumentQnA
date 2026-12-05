@@ -1,19 +1,23 @@
-// Chat history kept in the browser's localStorage (no server or database).
-// Storage is per browser and per origin (e.g. http://localhost:5173), so a
-// different browser, port, or private window starts with an empty history.
+// With the local backend, chat history lives in the browser's localStorage - no server
+// or database involved. (The Azure backend keeps it in Cosmos DB; see serverHistory.ts.)
+// It's tied to the browser and the origin (like http://localhost:5173), so if you
+// switch browsers, change the port or open a private window, you start fresh.
+
+// Numbers from the local backend, strings from the Azure backend.
+export type DocumentId = number | string
 
 export type Citation = {
   filename: string
-  documentId: number
-  chunkId: number
+  documentId: DocumentId
+  chunkId: number | string
   pageNumber: number
 }
 
 export type AnswerBlock = {
   filename: string
   excerpt: string
-  documentId: number
-  chunkId: number
+  documentId: DocumentId
+  chunkId: number | string
   pageNumber: number
   sectionLabel?: string
   highlight?: string | null
@@ -21,13 +25,13 @@ export type AnswerBlock = {
 
 export type Message = {
   id: number
-  // 'notice': small centred status line (uploads, deletions), not a chat bubble.
+  // 'notice' is the small centred status line for uploads and deletions, not a chat bubble.
   role: 'assistant' | 'user' | 'notice'
   text: string
   tone?: 'info' | 'error'
   citations?: Citation[]
   answerBlocks?: AnswerBlock[]
-  // True only while a freshly received answer is being typed out; never saved.
+  // Only true while a new answer is being typed out. We never save this.
   animate?: boolean
 }
 
@@ -46,7 +50,7 @@ export const NEW_CHAT_TITLE = 'New chat'
 
 let lastMessageId = 0
 
-// Unique, increasing ids even when two messages are created in the same millisecond.
+// Ids that are unique and always go up, even if two messages land in the same millisecond.
 export const nextMessageId = () => {
   lastMessageId = Math.max(Date.now(), lastMessageId + 1)
   return lastMessageId
@@ -55,6 +59,7 @@ export const nextMessageId = () => {
 export const newConversationId = () =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
+// A chat is named after its first question, cut down to fit the sidebar.
 export const makeTitle = (text: string) => {
   const clean = text.replace(/\s+/g, ' ').trim()
   return clean.length > 48 ? `${clean.slice(0, 47)}…` : clean || NEW_CHAT_TITLE
@@ -76,10 +81,10 @@ export function saveConversations(conversations: Conversation[]) {
   const toSave = [...conversations]
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_CONVERSATIONS)
-  // The typing flag is UI-only: restored chats should appear instantly.
+  // The typing flag is just for the UI. Chats loaded from storage should show up instantly.
   const withoutTypingFlag = (key: string, value: unknown) => (key === 'animate' ? undefined : value)
 
-  // If storage is full, drop the oldest chats until it fits.
+  // If storage is full, keep dropping the oldest chats until everything fits.
   while (toSave.length) {
     try {
       localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(toSave, withoutTypingFlag))
@@ -105,13 +110,14 @@ export function saveActiveConversationId(id: string | null) {
     if (id) localStorage.setItem(ACTIVE_KEY, id)
     else localStorage.removeItem(ACTIVE_KEY)
   } catch {
-    // Storage unavailable (e.g. disabled cookies); history just won't persist.
+    // Storage isn't available (cookies turned off, maybe). History just won't be saved.
   }
 }
 
 export const isConversationsStorageEvent = (event: StorageEvent) =>
   event.key === CONVERSATIONS_KEY
 
+// The time under each chat in the sidebar: "14:05" for today, "Yesterday", or "3 Dec".
 export function formatWhen(timestamp: number) {
   const date = new Date(timestamp)
   const now = new Date()

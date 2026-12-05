@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-# app.py creates its database and upload folder at import time from settings, so
-# point them at a throwaway directory before anything imports core.config. Real
-# environment variables take precedence over the backend .env file.
+# app.py sets up its database and upload folder as soon as it's imported, so we
+# have to point them at a temp directory before anything imports core.config.
+# (Real environment variables win over the backend .env file, which is why this works.)
 _SESSION_DIR = Path(tempfile.mkdtemp(prefix="document-qna-tests-"))
 os.environ["DATABASE_PATH"] = str(_SESSION_DIR / "documents.db")
 os.environ["UPLOAD_DIR"] = str(_SESSION_DIR / "uploads")
@@ -41,7 +41,7 @@ def db(tmp_path) -> DocumentDatabase:
 
 @pytest.fixture
 def add_document(db, tmp_path):
-    """Index `content` as `filename`; returns the new document id."""
+    """Indexes `content` under `filename` and returns the new document's id."""
 
     def _add(filename: str, content: str, content_hash: str = None, **kwargs) -> int:
         stored = tmp_path / f"stored-{filename}"

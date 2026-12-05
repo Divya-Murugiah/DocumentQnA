@@ -1,6 +1,8 @@
-// Greetings and other small talk are answered here, without searching the
-// documents. A greeting in front of a real question is stripped so the
-// question still gets searched ("Hi, how many days of study leave?").
+// We answer greetings and other small talk right here, without searching the
+// documents. If someone puts a greeting before a real question ("Hi, how many
+// days of study leave?"), we strip the greeting off and search the question as usual.
+
+import { isAzure } from './backend'
 
 type SmallTalkKind = 'greeting' | 'howAreYou' | 'thanks' | 'ack' | 'bye'
 
@@ -42,7 +44,7 @@ const normalize = (text: string) =>
     .replace(/\s+/g, ' ')
     .trim()
 
-// Consume small-talk phrases from the start of the message.
+// Eat up any small-talk phrases at the start of the message.
 function parse(text: string): { kinds: Set<SmallTalkKind>; rest: string; firstGreeting: string } {
   let rest = normalize(text)
   const kinds = new Set<SmallTalkKind>()
@@ -72,15 +74,18 @@ function salutation(greeting: string) {
 }
 
 /**
- * Returns a reply if the whole message is small talk, otherwise null.
- * isStartOfConversation: no question has been asked yet in this chat.
+ * If the whole message is just small talk, returns a reply. Otherwise null.
+ * isStartOfConversation is true when nobody has asked a question in this chat yet.
  */
 export function getSmallTalkReply(text: string, isStartOfConversation: boolean): string | null {
   const { kinds, rest, firstGreeting } = parse(text)
   if (!kinds.size || rest) return null
 
   if (kinds.has('bye')) {
-    return 'Goodbye! Your chats are saved in this browser, so you can pick up where you left off.'
+    // Locally chats live in this browser; on Azure they're saved to the server.
+    return isAzure()
+      ? 'Goodbye! Your chats are saved, so you can pick up where you left off.'
+      : 'Goodbye! Your chats are saved in this browser, so you can pick up where you left off.'
   }
 
   const parts: string[] = []
@@ -104,8 +109,8 @@ export function getSmallTalkReply(text: string, isStartOfConversation: boolean):
 /** "Hi, how many days of study leave?" -> "how many days of study leave?" */
 export function stripLeadingSmallTalk(text: string): string {
   const { kinds, rest, firstGreeting } = parse(text)
-  // A bare "morning"/"evening" in front of other words is probably part of the
-  // question ("morning shift allowance"), not a greeting.
+  // "morning" or "evening" on its own in front of other words is probably part
+  // of the question ("morning shift allowance"), not someone saying hello.
   if (/^(?:morning|afternoon|evening)$/.test(firstGreeting)) return text
   return kinds.size && rest ? rest : text
 }

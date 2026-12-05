@@ -76,6 +76,14 @@ def test_pdf_falls_back_to_ocr_for_sparse_pages(monkeypatch):
     monkeypatch.setattr(extraction.pytesseract, "image_to_string", fake_ocr)
     text = extract_text("scan.pdf", _pdf("", "short"))
     assert len(calls) == 2
-    # Pages are rendered at 2x zoom for OCR; empty OCR output drops the page.
+    # Pages get rendered at 2x zoom for OCR, and if OCR finds nothing the page is dropped.
     assert calls[0][0] > 1000
     assert text == "[PAGE 1]\nScanned page text"
+
+
+def test_missing_tesseract_keeps_the_text_found(monkeypatch):
+    def no_tesseract(image):
+        raise extraction.pytesseract.TesseractNotFoundError()
+
+    monkeypatch.setattr(extraction.pytesseract, "image_to_string", no_tesseract)
+    assert extract_text("scan.pdf", _pdf("", "short")) == "[PAGE 2]\nshort"

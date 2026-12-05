@@ -1,8 +1,12 @@
+"""The local backend (PLATFORM=local) - SQLite, keyword search and extractive answers.
+
+Don't start this file directly. Go through main.py, which looks at PLATFORM and
+loads either this app or the Azure one (azure_infra/api.py).
+"""
 import asyncio
 import hashlib
 import logging
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -15,6 +19,7 @@ from fastapi import FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from core.common import NOT_FOUND_MESSAGE, error_response, sanitize_filename  # noqa: F401
 from core.config import BACKEND_DIR, settings
 from core.database import DocumentDatabase
 from indexing.extraction import ALLOWED_EXTENSIONS, extension_for, extract_text
@@ -25,12 +30,6 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 LOGGER = logging.getLogger("document-qna.app")
-
-NOT_FOUND_MESSAGE = (
-    "I couldn't find an answer to that in your documents. Could you give a bit more "
-    "detail or rephrase your question? For example, mention the policy or topic "
-    "you're asking about."
-)
 
 MAX_FILE_SIZE = settings.max_file_size
 UPLOAD_FOLDER = settings.upload_dir
@@ -52,20 +51,16 @@ worker_thread: Optional[threading.Thread] = None
 worker_running = True
 
 
-def sanitize_filename(filename: str) -> str:
-    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename)
-    safe_name = safe_name.strip(".")
-    return safe_name or "document"
-
-
-def error_response(message: str, status_code: int, **extra):
-    return JSONResponse(
-        status_code=status_code,
-        content={"error": message, **extra},
-    )
+@app.get("/api/config")
+async def client_config():
+    """Lets the frontend know it's talking to the local backend. There's no sign-in locally."""
+    return {"platform": "local", "auth": {"enabled": False}}
 
 
 def index_document(job_id: str):
+    """Runs one queued upload through extract -> chunk -> save, updating the job as it
+    goes so the frontend's progress bar has something to show. Failures are written
+    to the job rather than raised, because nobody is waiting on this call directly."""
     job = database.get_job(job_id)
     if not job:
         return
@@ -89,6 +84,8 @@ def index_document(job_id: str):
         database.update_job(job_id, "error", 0, "No readable text was found in the document.", error="No readable text found")
         return
 
+    # Checked again here (the upload route already did it) because two uploads of the
+    # same file can both be queued before the first one finishes indexing.
     existing = database.find_document_by_hash(original_filename, content_hash)
     if existing:
         database.update_job(job_id, "complete", 100, "Document already uploaded and indexed.", document_id=existing["id"])
@@ -112,8 +109,8 @@ def index_document(job_id: str):
 
 
 def indexing_worker():
-    # The startup reindex runs on this same thread, so it never writes to the
-    # database concurrently with an upload job; uploads simply queue behind it.
+    # The startup re-index runs on this same thread, so it can't clash with an
+    # upload writing to the database at the same time. Uploads just wait their turn.
     reindex_outdated_documents()
     while worker_running:
         job = database.claim_next_job()
@@ -123,11 +120,12 @@ def indexing_worker():
         try:
             index_document(job["id"])
         except Exception as error:
+            # Catch everything so one bad file can't kill the worker thread for good.
             database.update_job(job["id"], "error", 0, "Indexing worker failed.", error=str(error))
 
 
 def reindex_outdated_documents():
-    """Re-chunk only documents indexed with an older INDEX_VERSION (ids are kept)."""
+    """Re-chunks any documents that were indexed with an older INDEX_VERSION. Their ids stay the same."""
     for document in database.list_outdated_documents():
         stored_path = Path(document["stored_path"])
         if not stored_path.exists():
@@ -156,6 +154,7 @@ def reindex_outdated_documents():
 @app.on_event("startup")
 def start_indexing_worker():
     global worker_thread
+    # Anything left "processing" was cut off by a crash or restart, so queue it again.
     database.recover_jobs()
     worker_thread = threading.Thread(target=indexing_worker, daemon=True, name="document-indexing-worker")
     worker_thread.start()
@@ -169,6 +168,13 @@ def stop_indexing_worker():
 
 @app.post("/api/documents/upload")
 async def upload_document(file: UploadFile = File(...)):
+    """Saves the file and queues it for the worker, then returns straight away.
+
+    202 means "queued, poll the status endpoint". 200 means we already had this
+    exact file (same name and hash), so there's nothing to index. The database
+    calls go through asyncio.to_thread because sqlite3 blocks, and we don't want
+    to hold up other requests while it waits.
+    """
     if not file.filename:
         return error_response("No file was provided.", 400)
 
@@ -190,6 +196,8 @@ async def upload_document(file: UploadFile = File(...)):
         return error_response("The uploaded file exceeds the 25 MB limit.", 413)
 
     content_hash = hashlib.sha256(file_bytes).hexdigest()
+    # The hash prefix keeps two versions of the same file from overwriting each other
+    # on disk while the new one is still being indexed.
     stored_path = UPLOAD_FOLDER / f"{content_hash[:12]}-{original_filename}"
     await asyncio.to_thread(stored_path.write_bytes, file_bytes)
 
@@ -199,6 +207,7 @@ async def upload_document(file: UploadFile = File(...)):
         content_hash,
     )
     if existing:
+        # Still create a (finished) job, so the frontend can treat both cases the same way.
         job_id = str(uuid.uuid4())
         await asyncio.to_thread(
             database.create_indexing_job,
@@ -260,8 +269,9 @@ async def list_documents():
 
 
 def open_with_default_app(path: Path) -> None:
-    """Open a file in the OS default app, like a double-click (Word, Acrobat/Preview,
-    a text editor...). sys.platform is "darwin" on macOS, "win32" on Windows."""
+    """Opens a file with whatever app the OS would use if you double-clicked it
+    (Word, Preview, a text editor and so on). Note sys.platform is "darwin" on
+    macOS and "win32" on Windows."""
     if sys.platform == "darwin":
         subprocess.Popen(["open", str(path)])
     elif sys.platform.startswith("win"):
@@ -272,11 +282,13 @@ def open_with_default_app(path: Path) -> None:
 
 @app.post("/api/documents/{document_id}/open")
 async def open_document(document_id: int, filename: str = ""):
-    """Open a stored document on this computer (the backend runs locally).
+    """Opens a stored document on this machine (this only makes sense because the
+    backend runs locally).
 
-    Citations saved in chat history keep the id from when they were created. If
-    that document was deleted and later uploaded again, it has a new id, so we
-    fall back to the filename. Only files inside the upload folder are opened.
+    Citations in the chat history hold on to the document id they were created
+    with. If someone deleted the document and uploaded it again, it now has a
+    different id, so in that case we look it up by filename instead. We never
+    open anything outside the upload folder.
     """
     document = await asyncio.to_thread(database.get_document, document_id)
     if not document and filename:
@@ -325,6 +337,8 @@ async def delete_document(document_id: int):
 
 @app.get("/api/documents/search")
 async def search_documents(q: str = ""):
+    """Answers a question with passages from the documents. The scoring and the
+    "not found" rules are explained in retrieval/search.py."""
     query = q.strip()
 
     if not query:
@@ -340,8 +354,8 @@ async def search_documents(q: str = ""):
         return error_response("The search query could not be parsed.", 400)
 
     if missing_terms or not matches:
-        # missing_terms is kept in the response for debugging; the user sees a
-        # general prompt to rephrase rather than which word was not found.
+        # missing_terms stays in the response because it's handy for debugging, but
+        # the user just gets asked to rephrase - we don't tell them which word was missing.
         return {
             "results": [],
             "missing_terms": missing_terms,

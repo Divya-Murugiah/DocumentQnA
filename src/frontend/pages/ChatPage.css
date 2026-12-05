@@ -89,6 +89,39 @@
   outline-offset: 2px;
 }
 
+/* Signed-in user's name next to the Sign out button (Azure with sign-in on). */
+.account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.account-name {
+  max-width: 180px;
+  overflow: hidden;
+  color: #16207d;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Shown instead of a sign-in button when there's nothing to sign in to. */
+.mode-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid #c9cde8;
+  border-radius: 999px;
+  background: #f3f4fb;
+  color: #16207d;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .app-body {
   min-height: 0;
   display: grid;
@@ -386,8 +419,8 @@
   white-space: pre-line;
 }
 
-/* Fading popup for uploads/deletions. The 3.2s animation matches
-   TOAST_DURATION_MS in ChatPage.tsx. */
+/* The popup that fades in and out for uploads and deletions. If you change the
+   3.2s animation, update TOAST_DURATION_MS in ChatPage.tsx to match. */
 .toast-stack {
   position: absolute;
   top: 14px;
@@ -432,7 +465,7 @@
   }
 }
 
-/* System events (uploads, deletions): a small centred line, not a chat bubble. */
+/* Uploads and deletions show up as a small centred line, not a chat bubble. */
 .notice {
   display: flex;
   align-items: center;
@@ -500,8 +533,8 @@
   margin-top: 8px;
 }
 
-/* The chip is as wide as its text. Only a filename too long for the message
-   is shortened; the page number is never cut off. */
+/* The chip is only as wide as its text. A filename that's too long gets shortened,
+   but the page number always stays visible. */
 .citation-chip {
   display: inline-flex;
   align-items: baseline;
@@ -711,6 +744,19 @@ button.citation-chip:focus-visible {
   .login-button {
     min-height: 36px;
     padding: 0 12px;
+  }
+
+  /* Let the longer local-mode label wrap instead of pushing the header off screen. */
+  .mode-badge {
+    max-width: 150px;
+    padding: 4px 10px;
+    font-size: 12px;
+    line-height: 1.3;
+    white-space: normal;
+  }
+
+  .account-name {
+    display: none;
   }
 
   .app-body {

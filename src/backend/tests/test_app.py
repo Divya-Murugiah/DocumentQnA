@@ -1,7 +1,8 @@
-"""API endpoints and the background indexing helpers in app.py.
+"""Tests for the API endpoints and the background indexing helpers in app.py.
 
-TestClient is used without a `with` block, so the startup event (which starts the
-real worker thread) never runs; jobs are indexed by calling index_document directly.
+We deliberately don't use TestClient in a `with` block. That way the startup
+event never fires and the real worker thread never starts - the tests call
+index_document themselves instead.
 """
 import hashlib
 import subprocess

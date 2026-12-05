@@ -13,20 +13,23 @@ import {
   type AnswerBlock,
   type Citation,
   type Conversation,
+  type DocumentId,
   type Message,
 } from '../chatHistory'
 import { getSmallTalkReply, stripLeadingSmallTalk } from '../smallTalk'
-import { API_UNREACHABLE, apiUrl } from '../config'
+import { API_UNREACHABLE } from '../config'
+import { apiFetch, isAzure, signedInUser } from '../backend'
+import { loadServerConversations, syncServerConversations } from '../serverHistory'
 import './ChatPage.css'
 
 const WORD_DELAY_MS = 25
-// Keep in sync with the .toast animation length in ChatPage.css.
+// If you change this, change the .toast animation length in ChatPage.css too.
 const TOAST_DURATION_MS = 3200
 const GREETING = 'Hey there! How are you doing today? I am your document assistant. Upload a document and ask me a question.'
 const NO_MESSAGES: Message[] = []
 
-// The backend stores uploads under a sanitised name ("My Policy.pdf" ->
-// "My_Policy.pdf"), so compare both forms. Mirrors sanitize_filename in app.py.
+// The backend saves uploads under a cleaned-up name ("My Policy.pdf" becomes
+// "My_Policy.pdf"), so we check both. This copies what sanitize_filename does in app.py.
 const isSameUploadedFile = (uploadedName: string, storedName: string) => {
   if (!uploadedName) return false
   const sanitized = uploadedName.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+|\.+$/g, '')
@@ -37,8 +40,8 @@ const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&
   window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
-// Reveals text one word at a time. Screen readers get the full text at once.
-// With animate=false (e.g. messages restored from history) the text shows instantly.
+// Shows the text one word at a time. Screen readers get the whole thing straight away.
+// Pass animate=false (for messages loaded from history, say) and it just appears.
 function TypedText({
   text,
   animate = true,
@@ -71,7 +74,7 @@ function TypedText({
 
     let count = 0
     const timer = window.setInterval(() => {
-      // Each step reveals one word plus the whitespace that follows it.
+      // Every step shows one more word and the space after it.
       count = Math.min(count + 2, tokens.length)
       setShown(count)
       if (count >= tokens.length) {
@@ -88,13 +91,12 @@ function TypedText({
 
   const visible = animate ? shown : tokens.length
 
-  // Render the text once only, so copying an answer doesn't duplicate it.
+  // Only render the text once, otherwise copying an answer would copy it twice.
   return <>{tokens.slice(0, visible).join('')}</>
-
 }
 
-// "found in 1 document" / "found in 2 sections of 1 document" / "found in 2 documents".
-// Count distinct files, not answer blocks (several blocks can share one file).
+// Builds "found in 1 document", "found in 2 sections of 1 document", "found in 2 documents" etc.
+// We count files, not answer blocks, since a few blocks can come from the same file.
 function describeSources(blocks: AnswerBlock[]) {
   const documentCount = new Set(blocks.map((block) => block.filename)).size
   const documents = `${documentCount} ${documentCount === 1 ? 'document' : 'documents'}`
@@ -102,7 +104,7 @@ function describeSources(blocks: AnswerBlock[]) {
   return `Relevant information found in ${blocks.length} sections ${documentCount === 1 ? 'of' : 'across'} ${documents}.`
 }
 
-// Types each answer block in turn; a block's citation appears once it finishes.
+// Types out the answer blocks one after another. Each block's citation shows up when it's done.
 function AnswerMessage({
   blocks,
   animate,
@@ -114,7 +116,7 @@ function AnswerMessage({
   animate: boolean
   onProgress: () => void
   onDone: () => void
-  onOpenDocument: (documentId: number, filename: string) => void
+  onOpenDocument: (documentId: DocumentId, filename: string) => void
 }) {
   const [typedBlocks, setTypedBlocks] = useState(0)
   const activeBlock = animate ? typedBlocks : blocks.length
@@ -166,25 +168,29 @@ function AnswerMessage({
 }
 
 function ChatPage() {
-  const [conversations, setConversations] = useState<Conversation[]>(loadConversations)
+  // With the Azure backend, chats come from the server (per signed-in user) once they've loaded.
+  const [conversations, setConversations] = useState<Conversation[]>(() =>
+    isAzure() ? [] : loadConversations(),
+  )
+  const [historyLoaded, setHistoryLoaded] = useState(() => !isAzure())
   const [activeId, setActiveId] = useState<string | null>(() =>
-    loadActiveConversationId(loadConversations()),
+    isAzure() ? null : loadActiveConversationId(loadConversations()),
   )
   const [question, setQuestion] = useState('')
   const [fileName, setFileName] = useState('')
   const [isUploading, setIsUploading] = useState(false)
   const [indexProgress, setIndexProgress] = useState(0)
   const [indexStatus, setIndexStatus] = useState('')
-  const [isLoggedIn, setIsLoggedIn] = useState(false)
   const [documentsOpen, setDocumentsOpen] = useState(false)
   const [toasts, setToasts] = useState<Array<{ id: number; text: string; tone: 'info' | 'error' }>>([])
   const [documents, setDocuments] = useState<Array<{
-    id: number
+    id: DocumentId
     filename: string
     size_bytes: number
     uploaded_at: string
   }>>([])
 
+  const account = signedInUser()
   const messagesRef = useRef<HTMLDivElement>(null)
   const documentsPanelRef = useRef<HTMLElement>(null)
   const documentsButtonRef = useRef<HTMLButtonElement>(null)
@@ -196,18 +202,25 @@ function ChatPage() {
     [conversations],
   )
 
-  // ---- Chat history (browser localStorage) ----------------------------------
+  // --- Chat history (localStorage locally, the server with Azure) ---
 
+  // Save after every change. With Azure we wait until the user's saved chats have
+  // loaded, so syncing starts from what the server already has.
   useEffect(() => {
-    saveConversations(conversations)
-  }, [conversations])
+    if (!isAzure()) {
+      saveConversations(conversations)
+    } else if (historyLoaded) {
+      syncServerConversations(conversations)
+    }
+  }, [conversations, historyLoaded])
 
   useEffect(() => {
     saveActiveConversationId(activeId)
   }, [activeId])
 
-  // Keep several open tabs in sync instead of overwriting each other's chats.
+  // If you have the app open in a few tabs, keep them in sync so they don't overwrite each other's chats.
   useEffect(() => {
+    if (isAzure()) return // history is on the server; nothing to sync between tabs here
     const handleStorage = (event: StorageEvent) => {
       if (isConversationsStorageEvent(event)) setConversations(loadConversations())
     }
@@ -215,8 +228,8 @@ function ChatPage() {
     return () => window.removeEventListener('storage', handleStorage)
   }, [])
 
-  // Returns the open conversation's id, or starts a new one. The conversation
-  // itself is created by addMessage when its first message arrives.
+  // Gives back the id of the current conversation, or starts a new one. The
+  // conversation isn't actually created until addMessage gets its first message.
   const ensureConversation = () => {
     if (activeId) return activeId
     const id = newConversationId()
@@ -224,8 +237,8 @@ function ChatPage() {
     return id
   }
 
-  // Messages are added to the conversation they belong to, so an answer that
-  // arrives after switching chats still lands in the right place.
+  // Messages go into the conversation they belong to, so if you switch chats
+  // while waiting, the answer still ends up in the right one.
   const addMessage = (
     conversationId: string,
     message: Omit<Message, 'id'>,
@@ -267,7 +280,7 @@ function ChatPage() {
   const addAssistantText = (conversationId: string, text: string) =>
     addMessage(conversationId, { role: 'assistant', text, animate: true })
 
-  // Popup that fades in, stays briefly, and fades out (see .toast in the CSS).
+  // A little popup that fades in, hangs around for a moment, then fades out (see .toast in the CSS).
   const showToast = (text: string, tone: 'info' | 'error') => {
     const id = nextMessageId()
     setToasts((current) => [...current, { id, text, tone }])
@@ -276,13 +289,39 @@ function ChatPage() {
     }, TOAST_DURATION_MS)
   }
 
-  // System events (uploads, deletions): a fading popup now, plus a small centred
-  // line in the chat so the event stays in the history.
+  // With the Azure backend, load this user's chats. Any chat started before they arrive is kept.
+  useEffect(() => {
+    if (!isAzure()) return
+    let cancelled = false
+    loadServerConversations()
+      .then((saved) => {
+        if (cancelled) return
+        setConversations((current) => [
+          ...saved,
+          ...current.filter((conversation) => !saved.some((item) => item.id === conversation.id)),
+        ])
+        setActiveId((current) => current ?? loadActiveConversationId(saved))
+      })
+      .catch(() => {
+        if (!cancelled) showToast('Could not load your chat history.', 'error')
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoaded(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // For things like uploads and deletions we show a popup, and also drop a small
+  // centred line into the chat so there's a record of it in the history.
   const addNotice = (conversationId: string, text: string, tone: 'info' | 'error' = 'info') => {
     addMessage(conversationId, { role: 'notice', text, tone })
     showToast(text, tone)
   }
 
+  // Once an answer has finished typing, switch its animation off so it doesn't
+  // type itself out again when you come back to this chat.
   const markTyped = (conversationId: string, messageId: number) => {
     setConversations((current) =>
       current.map((conversation) =>
@@ -298,27 +337,37 @@ function ChatPage() {
     )
   }
 
-  // Ask the local backend to open the file in the system's default app. Errors,
-  // e.g. a document deleted since this answer was saved, appear in the chat.
-  const openDocument = async (documentId: number, filename: string) => {
+  // The local backend opens the file in the computer's default app; the Azure backend
+  // returns a short-lived link that opens in a new tab. If it fails (say the document
+  // was deleted after this answer was saved), the error shows up in the chat.
+  const openDocument = async (documentId: DocumentId, filename: string) => {
     let errorText = ''
+    // Open the tab now, while the click still counts as a user action. A tab opened
+    // after the request finishes would be blocked as a pop-up.
+    const tab = isAzure() ? window.open('', '_blank') : null
     try {
       const params = new URLSearchParams({ filename })
-      const response = await fetch(
-        apiUrl(`/api/documents/${documentId}/open?${params.toString()}`),
+      const response = await apiFetch(
+        `/api/documents/${encodeURIComponent(String(documentId))}/open?${params.toString()}`,
         { method: 'POST' },
       )
+      const result = await response.json().catch(() => ({}))
       if (!response.ok) {
-        const result = await response.json().catch(() => ({}))
         errorText = result.error ?? `Could not open ${filename}.`
+      } else if (result.url) {
+        if (tab) tab.location.href = result.url
+        else window.open(result.url, '_blank', 'noopener')
       }
     } catch {
       errorText = `Could not connect to the document API. ${API_UNREACHABLE}`
     }
-    if (errorText) addNotice(ensureConversation(), errorText, 'error')
+    if (errorText) {
+      tab?.close()
+      addNotice(ensureConversation(), errorText, 'error')
+    }
   }
 
-  // The "just uploaded" chip belongs to the chat it was uploaded in.
+  // The "just uploaded" chip should only show in the chat where the file was uploaded.
   const openConversation = (id: string | null) => {
     if (id !== activeId) setFileName('')
     setActiveId(id)
@@ -335,10 +384,10 @@ function ChatPage() {
     if (conversation.id === activeId) setActiveId(null)
   }
 
-  // ---- Documents panel ------------------------------------------------------
+  // --- Documents panel ---
 
-  // Close the documents panel on a click outside it or on Escape. The toggle
-  // button is excluded so its own click handler can open/close the panel.
+  // Close the documents panel when you click outside it or press Escape. We ignore
+  // clicks on the toggle button, since that has its own handler for opening and closing.
   useEffect(() => {
     if (!documentsOpen) return
 
@@ -360,10 +409,10 @@ function ChatPage() {
     }
   }, [documentsOpen])
 
-  // ---- Scrolling ------------------------------------------------------------
+  // --- Scrolling ---
 
-  // Follow the conversation: jump to the bottom for new messages, and keep up
-  // with typing unless the user has scrolled up to read something.
+  // Keep the latest message in view: scroll to the bottom when something new comes
+  // in, and follow the typing - unless the user has scrolled up to read something.
   const scrollToBottom = useCallback((force: boolean) => {
     const element = messagesRef.current
     if (!element) return
@@ -379,11 +428,11 @@ function ChatPage() {
     scrollToBottom(true)
   }, [messages.length, activeId, scrollToBottom])
 
-  // ---- Documents API --------------------------------------------------------
+  // --- Documents API ---
 
   const loadDocuments = async () => {
     try {
-      const response = await fetch(apiUrl('/api/documents'))
+      const response = await apiFetch('/api/documents')
       const result = await response.json()
       if (response.ok) setDocuments(result.documents)
     } catch {
@@ -395,6 +444,8 @@ function ChatPage() {
     void loadDocuments()
   }, [])
 
+  // Uploads the file, then polls the indexing job every half second to drive the
+  // progress bar, until the backend says it's complete or failed.
   const uploadFile = async (file: File) => {
     const conversationId = ensureConversation()
     setIsUploading(true)
@@ -405,7 +456,7 @@ function ChatPage() {
     formData.append('file', file)
 
     try {
-      const response = await fetch(apiUrl('/api/documents/upload'), {
+      const response = await apiFetch('/api/documents/upload', {
         method: 'POST',
         body: formData,
       })
@@ -424,10 +475,10 @@ function ChatPage() {
         return
       }
 
-      const statusUrl = apiUrl(`/api/documents/status/${result.job_id}`)
+      const statusUrl = `/api/documents/status/${result.job_id}`
 
       while (true) {
-        const statusResponse = await fetch(statusUrl)
+        const statusResponse = await apiFetch(statusUrl)
         const status = await statusResponse.json()
 
         setIndexProgress(status.progress ?? 0)
@@ -441,6 +492,7 @@ function ChatPage() {
               ? `${file.name} is already uploaded and indexed`
               : `${file.name} uploaded and indexed`,
           )
+          // Leave the full progress bar up for a moment so people actually see it finish.
           await new Promise((resolve) => window.setTimeout(resolve, 900))
           break
         }
@@ -473,10 +525,10 @@ function ChatPage() {
     const smallTalkReply = getSmallTalkReply(text, isStartOfConversation)
 
     const conversationId = ensureConversation()
-    // Greetings don't name the chat; its first real question does.
+    // Don't name the chat after a greeting. Wait for the first real question.
     addMessage(conversationId, { role: 'user', text }, { setsTitle: !smallTalkReply })
     setQuestion('')
-    setFileName('') // the "just uploaded" chip goes once the conversation moves on
+    setFileName('') // hide the "just uploaded" chip once the conversation moves on
 
     if (smallTalkReply) {
       addAssistantText(conversationId, smallTalkReply)
@@ -484,10 +536,12 @@ function ChatPage() {
     }
 
     try {
-      const params = new URLSearchParams({ q: stripLeadingSmallTalk(text) })
-      const response = await fetch(
-        apiUrl(`/api/documents/search?${params.toString()}`),
-      )
+      // conversation_id lets the Azure backend read earlier turns for follow-up questions.
+      const params = new URLSearchParams({
+        q: stripLeadingSmallTalk(text),
+        conversation_id: conversationId,
+      })
+      const response = await apiFetch(`/api/documents/search?${params.toString()}`)
       const result = await response.json()
 
       if (!response.ok) {
@@ -504,6 +558,9 @@ function ChatPage() {
         return
       }
 
+      // Turn the top 3 results into answer blocks (one per section, each with its own
+      // citation). The joined plain text goes in the message's `text`, which is what
+      // the Azure backend reads when it handles a follow-up question.
       const seenAnswers = new Set<string>()
       const citations: Citation[] = []
       const answerBlocks: AnswerBlock[] = []
@@ -512,20 +569,20 @@ function ChatPage() {
         .map((match: {
           filename: string
           excerpt: string
-          document_id: number
-          chunk_id: number
+          document_id: DocumentId
+          chunk_id: number | string
           page_number: number
           section_number: string | null
           section_title: string | null
           part_title: string | null
           highlight: string | null
         }) => {
-          // Keep line breaks: each line is a paragraph or numbered subsection.
+          // Keep the line breaks - each line is its own paragraph or numbered subsection.
           const cleanExcerpt = match.excerpt
             .replace(/\[|\]/g, '')
             .replace(/[^\S\n]+/g, ' ')
             .trim()
-          // e.g. "POL-009 | Travel expenses › 2. Mandatory policy requirements"
+          // looks like "POL-009 | Travel expenses › 2. Mandatory policy requirements"
           const sectionLabel = [
             match.part_title,
             match.section_title
@@ -587,13 +644,34 @@ function ChatPage() {
         >
           Documents
         </button>
-        <button
-          className="login-button"
-          type="button"
-          onClick={() => setIsLoggedIn((current) => !current)}
-        >
-          {isLoggedIn ? 'Logout' : 'Login'}
-        </button>
+        {/* Sign-in only exists on the Azure backend with AUTH_ENABLED=true (see backend.ts).
+            Otherwise there's no account to log in to, so we say so instead of
+            showing a Login button that wouldn't do anything. */}
+        {account ? (
+          <div className="account">
+            <span className="account-name" title={`Signed in as ${account.name}`}>
+              {account.name}
+            </span>
+            <button
+              className="login-button"
+              type="button"
+              onClick={() => void account.signOut()}
+            >
+              Sign out
+            </button>
+          </div>
+        ) : (
+          <span
+            className="mode-badge"
+            title={
+              isAzure()
+                ? 'Sign-in is turned off on this server (AUTH_ENABLED=false).'
+                : 'Sign-in is only available in Azure mode (PLATFORM=azure). Locally there are no accounts, and everything stays on this computer.'
+            }
+          >
+            {isAzure() ? 'Sign-in off' : 'Local mode · sign-in only in Azure mode'}
+          </span>
+        )}
       </header>
 
       <div className="app-body">
@@ -634,7 +712,9 @@ function ChatPage() {
           ) : (
             <p className="history-empty">Your chats will appear here.</p>
           )}
-          <p className="history-note">Saved in this browser only.</p>
+          <p className="history-note">
+            {isAzure() ? 'Saved to your account.' : 'Saved in this browser only.'}
+          </p>
         </nav>
 
         <section className="chat-panel" aria-label="Document chat">
@@ -679,14 +759,14 @@ function ChatPage() {
                         onClick={async () => {
                           let errorText = ''
                           try {
-                            const response = await fetch(
-                              apiUrl(`/api/documents/${document.id}`),
+                            const response = await apiFetch(
+                              `/api/documents/${encodeURIComponent(String(document.id))}`,
                               { method: 'DELETE' },
                             )
                             if (!response.ok) {
                               const result = await response.json().catch(() => ({}))
                               errorText = response.status === 404
-                                ? `${document.filename} was not found. The document list has been refreshed — please try again.`
+                                ? `${document.filename} was not found. The document list has been refreshed, please try again.`
                                 : result.error ?? `Could not delete ${document.filename}.`
                             }
                           } catch {

@@ -1,5 +1,7 @@
-"""Keyword search over indexed sections: FTS5 candidates, IDF-weighted scoring,
-section selection and answer extraction."""
+"""Keyword search over the indexed sections.
+
+FTS5 finds the candidates, we score them (rarer words count for more), pick the
+best sections, and pull the answer text out of them."""
 import difflib
 import json
 import logging
@@ -39,6 +41,8 @@ def _document_title(metadata_json: Optional[str]) -> str:
 
 
 def _term_in_index(connection: sqlite3.Connection, term: str) -> bool:
+    # The quotes make FTS5 treat the word as plain text, so a word like "or" or
+    # "near" isn't read as a query operator.
     row = connection.execute(
         "SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ? LIMIT 1",
         (f'"{term}"',),
@@ -49,12 +53,14 @@ def _term_in_index(connection: sqlite3.Connection, term: str) -> bool:
 def _relevance_scores(
     terms: list[str], weights: dict[str, float], part: str, title: str, body: str,
 ) -> tuple[float, float]:
-    """Return (context, specific) weighted match scores.
+    """Returns two weighted scores, (context, specific).
 
-    context:  question words found in the parent title ("Travel expenses"); these
-              pick the right policy but are shared by all of its sections.
-    specific: the remaining words found in this section; a heading match counts
-              double. This is what picks the right section within a policy.
+    context:  question words that appear in the parent title ("Travel expenses").
+              They help find the right policy, but every section in that policy
+              shares them.
+    specific: the other question words found in this section, with heading
+              matches counting double. This is what picks the right section
+              inside a policy.
     """
     def stem_sequence(text: str) -> list[str]:
         return [
@@ -77,11 +83,11 @@ def _relevance_scores(
         elif term_stem in body_stems:
             specific += weights[term]
 
-    # Phrase bonus: question words that appear side by side in the section
-    # ("maintains leave records") beat the same words scattered apart.
-    # Order is ignored ("claim travel" matches "travel claims"). A phrase made
-    # only of parent-title words ("travel expenses") is shared by every section
-    # of that policy, so it doesn't help choose between them.
+    # Bonus for phrases: if question words sit next to each other in the section
+    # ("maintains leave records"), that beats the same words spread around.
+    # Word order doesn't matter, so "claim travel" matches "travel claims".
+    # We skip phrases made up only of parent-title words like "travel expenses",
+    # because every section in that policy has them and they don't help us choose.
     adjacent_pairs = {
         frozenset(pair) for pair in zip(body_sequence, body_sequence[1:]) if pair[0] != pair[1]
     }
@@ -95,8 +101,8 @@ def _relevance_scores(
 
 
 class SearchIndex:
-    """Searches the sections/chunks tables. Caches the corpus vocabulary; call
-    invalidate() whenever documents are added, replaced or deleted."""
+    """Searches the sections and chunks tables. The vocabulary is cached, so remember
+    to call invalidate() any time documents are added, replaced or deleted."""
 
     def __init__(self, connect: Callable[[], sqlite3.Connection]) -> None:
         self._connect = connect
@@ -107,6 +113,8 @@ class SearchIndex:
         self._vocabulary = None
 
     def _get_vocabulary(self, connection: sqlite3.Connection) -> list[str]:
+        # Builds two things in one pass over the sections: every word in the documents
+        # (for typo correction) and the set of stems in each section (for the term weights).
         if self._vocabulary is None:
             words: set[str] = set()
             section_stems: list[set[str]] = []
@@ -122,8 +130,9 @@ class SearchIndex:
         return self._vocabulary
 
     def _term_weights(self, connection: sqlite3.Connection, terms: list[str]) -> dict[str, float]:
-        """Rarer words carry more weight: "leave" in every section of a leave policy
-        says little, "annual" in one section says a lot (inverse document frequency)."""
+        """Rarer words count for more. In a leave policy, "leave" is in every section and
+        tells us almost nothing, while "annual" in just one section tells us a lot.
+        (This is inverse document frequency.)"""
         self._get_vocabulary(connection)
         total = max(len(self._section_stems), 1)
         weights = {}
@@ -134,7 +143,7 @@ class SearchIndex:
         return weights
 
     def _resolve_terms(self, connection: sqlite3.Connection, terms: list[str]) -> tuple[list[str], list[str]]:
-        """Return (usable_terms, missing_terms). Typos are corrected to a document word."""
+        """Returns (usable_terms, missing_terms). Typos get corrected to the closest word in the documents."""
         resolved: list[str] = []
         missing: list[str] = []
         for term in terms:
@@ -150,19 +159,19 @@ class SearchIndex:
                 LOGGER.debug("Typo correction: %s -> %s", term, correction)
                 resolved.append(correction)
             elif len(term) <= 2 or difflib.get_close_matches(term, STOP_WORDS, n=1, cutoff=0.85):
-                # A misspelt question word ("takenn", "manyy"): ignore it like the
-                # correctly spelt version instead of reporting it as missing.
+                # A misspelt question word like "takenn" or "manyy" - skip it the same way
+                # we'd skip the correct spelling, rather than reporting it as missing.
                 LOGGER.debug("Ignoring misspelt stop word: %s", term)
             else:
                 missing.append(term)
         return resolved, missing
 
     def search(self, query: str, limit: int = 10) -> tuple[list[dict], list[str]]:
-        """Return (results, missing_terms).
+        """Returns (results, missing_terms).
 
-        If any meaningful question word appears in no indexed document (after typo
-        correction), nothing is returned and the missing words are reported, rather
-        than guessing from the remaining common words.
+        If an important word from the question doesn't appear in any document (even
+        after fixing typos), we return nothing and report the missing words. Better
+        that than guessing an answer from the common words that are left.
         """
         terms = normalize_query(query)
         if not terms:
@@ -175,11 +184,11 @@ class SearchIndex:
                 LOGGER.debug("Terms not in any document: %s", missing)
                 return [], missing
 
-            # Large candidate pool: a 100-policy handbook repeats much of its wording.
+            # Pull in plenty of candidates - a handbook with 100 policies repeats a lot of wording.
             pool = max(limit * 10, 50)
-            # Chunks with every keyword first, then chunks with any keyword: a
-            # section can answer the question without repeating every word of it
-            # (e.g. "apply" for annual leave), so scoring below decides.
+            # Chunks that have every keyword come first, then ones with any keyword.
+            # A section can answer the question without using all of its words
+            # ("apply" for annual leave, say), so we let the scoring below decide.
             fts_query = " AND ".join(f'"{term}"' for term in terms)
             LOGGER.debug("FTS5 query construction: %s", fts_query)
             rows = connection.execute(_SEARCH_SQL, (fts_query, pool)).fetchall()
@@ -195,7 +204,7 @@ class SearchIndex:
 
             weights = self._term_weights(connection, terms)
 
-        # One result per section, keeping its best-ranked chunk.
+        # Keep just one result per section - its best-ranked chunk.
         candidates: list[dict] = []
         seen_sections: set[tuple] = set()
         for row in rows:
@@ -205,9 +214,9 @@ class SearchIndex:
             seen_sections.add(key)
             match = dict(row)
             match["section_text"] = match["section_content"] or match["chunk_content"]
-            # Words from the document's own title ("Data Retention Policy") and the
-            # parent title ("POL-009 | Travel expenses") identify the document, not
-            # a section, so they count as shared context for all of its sections.
+            # Words from the document title ("Data Retention Policy") or the parent title
+            # ("POL-009 | Travel expenses") tell us which document it is, not which
+            # section, so they're treated as shared context for all its sections.
             context_titles = f"{_document_title(match['document_metadata'])} {match['part_title'] or ''}"
             title = match["section_title"] or ""
             match["coverage"] = term_hits(
@@ -219,7 +228,7 @@ class SearchIndex:
             match["score"] = match["context"] + match["specific"]
             candidates.append(match)
 
-        # Must contain at least half of the question's keywords to count at all.
+        # A section needs at least half the question's keywords to be considered at all.
         candidates = [match for match in candidates if match["coverage"] / len(terms) >= 0.5]
         if not candidates:
             LOGGER.debug("Relevance validation: no section covers half the query terms")
@@ -233,10 +242,10 @@ class SearchIndex:
              for m in candidates[:15]],
         )
 
-        # Group sections by their parent (e.g. one policy in a handbook). Keep
-        # parents that score nearly as well as the best; within each, keep only
-        # the sections whose own words match best - not every section that merely
-        # shares the policy title.
+        # Group the sections by parent (one policy in a handbook, for example). We
+        # keep the parents that score close to the best one, and inside each we
+        # only keep the sections whose own words match best - not every section
+        # that just happens to share the policy title.
         groups: dict[tuple, list[dict]] = {}
         for match in candidates:
             groups.setdefault((match["document_id"], match["part_title"]), []).append(match)
@@ -254,15 +263,15 @@ class SearchIndex:
         top_coverage = candidates[0]["coverage"]
         selected: list[dict] = []
 
-        # Best document: parents scoring nearly as well as the best answer.
+        # The best document: parents that score almost as well as the top answer.
         for (document_id, _), members in groups.items():
             if document_id == top_document and members[0]["score"] >= 0.75 * best_score:
                 selected.extend(pick_sections(members, 0.75 * best_score))
 
-        # Other documents covering the same topic: their single best parent, if it
-        # matches as many of the question's keywords as the top answer. Scores
-        # aren't compared across documents - a heading in one file and a policy
-        # title in another weigh differently even when both answer the question.
+        # Other documents on the same topic: we take their single best parent, as long
+        # as it matches as many keywords as the top answer. We don't compare scores
+        # between documents, because a heading in one file and a policy title in
+        # another get weighted differently even when both answer the question.
         best_group_per_document: dict[int, list[dict]] = {}
         for (document_id, _), members in groups.items():
             if document_id == top_document:
@@ -274,7 +283,7 @@ class SearchIndex:
             if members[0]["coverage"] >= top_coverage:
                 selected.extend(pick_sections(members, 0.75 * members[0]["score"]))
 
-        # Best document first, then the others, each by score.
+        # Best document first, then the rest, each sorted by score.
         selected.sort(key=lambda match: (match["document_id"] != top_document, -match["score"]))
 
         results = []
@@ -298,9 +307,9 @@ class SearchIndex:
             if len(results) >= limit:
                 break
 
-        # "How long / how many" questions need a figure: if some sections contain
-        # one, drop those that don't (e.g. a scope section that merely lists
-        # "backups" loses to "Backups are retained for 35 days").
+        # "How long" and "how many" questions want a number. If some sections have
+        # one, we drop the ones that don't - so a scope section that just mentions
+        # "backups" loses out to "Backups are retained for 35 days".
         if is_quantity_question(query) and any(result["highlight"] for result in results):
             results = [result for result in results if result["highlight"]]
 

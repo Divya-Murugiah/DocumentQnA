@@ -45,3 +45,6 @@ src/backend/*.sqlite3
 .coverage.*
 htmlcov/
 coverage.xml
+
+# Azure Developer CLI environments (resource names, subscription ids)
+.azure/

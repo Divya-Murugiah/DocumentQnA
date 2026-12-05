@@ -173,11 +173,11 @@ class TestChunkParagraphs:
         chunks = chunk_paragraphs([(3, paragraph)], chunk_size=60, chunk_overlap=30)
         assert len(chunks) > 1
         assert all(page == 3 for page, _ in chunks)
-        # Overlap: each chunk after the first starts with the previous chunk's last sentence.
+        # Check the overlap: every chunk after the first should start with the last sentence of the one before.
         for (_, previous), (_, current) in zip(chunks, chunks[1:]):
             last_sentence = split_sentences(previous)[-1]
             assert current.startswith(last_sentence)
-        # Sentences are never cut.
+        # And no sentence should ever be cut in half.
         for _, text in chunks:
             assert text.endswith(".")
 

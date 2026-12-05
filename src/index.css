@@ -34,3 +34,11 @@ label {
 #root {
   min-height: 100svh;
 }
+
+/* Shown while the app checks the backend / signs in. */
+.app-status {
+  margin: 20vh auto 0;
+  text-align: center;
+  color: #555;
+  font-size: 0.95rem;
+}

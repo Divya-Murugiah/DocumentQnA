@@ -1,4 +1,4 @@
-"""DocumentDatabase through its public API: storage, jobs and search."""
+"""Tests DocumentDatabase through its public API - storage, jobs and search."""
 import json
 import sqlite3
 
@@ -56,13 +56,13 @@ class TestSchema:
             fts_sql = connection.execute(
                 "SELECT sql FROM sqlite_master WHERE name = 'chunks_fts'"
             ).fetchone()[0]
-            # Porter stemming: "travel" now matches the stored "travelling".
+            # Thanks to Porter stemming, "travel" now matches "travelling" in the stored text.
             hits = connection.execute(
                 "SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH 'travel'"
             ).fetchall()
         assert "porter" in fts_sql
         assert hits == [("1",)]
-        # The outdated document is reported for re-indexing.
+        # The out-of-date document should show up as needing a re-index.
         assert [doc["filename"] for doc in db.list_outdated_documents()] == ["a.txt"]
 
 
@@ -208,7 +208,7 @@ class TestSearch:
         assert db.search("What is it?") == ([], [])
 
     def test_requires_half_the_terms_in_one_section(self, db, indexed):
-        # Every word exists in the index, but no section has two of the three.
+        # All the words are in the index, but no single section has two of the three.
         assert db.search("encryption parental passwords") == ([], [])
 
     def test_limit(self, db, indexed):

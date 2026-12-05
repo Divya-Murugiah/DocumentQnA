@@ -1,12 +1,12 @@
-"""Indexing job queue stored in the indexing_jobs table."""
+"""The indexing job queue, kept in the indexing_jobs table."""
 import sqlite3
 from typing import Optional
 
 
 class JobQueueMixin:
-    """Job-queue methods for DocumentDatabase; relies on its _connect()."""
+    """Job queue methods that get mixed into DocumentDatabase. They use its _connect()."""
 
-    def _connect(self) -> sqlite3.Connection:  # provided by DocumentDatabase
+    def _connect(self) -> sqlite3.Connection:  # DocumentDatabase provides this
         raise NotImplementedError
 
     def create_indexing_job(
@@ -30,6 +30,8 @@ class JobQueueMixin:
             )
 
     def claim_next_job(self) -> Optional[dict]:
+        """Takes the oldest queued job and marks it "processing". There's only one
+        worker thread, so we don't need to worry about two workers grabbing the same job."""
         with self._connect() as connection:
             row = connection.execute(
                 """
@@ -74,6 +76,9 @@ class JobQueueMixin:
             return dict(row) if row else None
 
     def recover_jobs(self) -> None:
+        """Called on startup. A job still marked "processing" means the app stopped in
+        the middle of it, so we put it back in the queue. This is why a crash never
+        loses an upload."""
         with self._connect() as connection:
             connection.execute(
                 """
