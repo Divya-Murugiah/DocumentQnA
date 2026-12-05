@@ -1,0 +1,15 @@
+[run]
+branch = True
+source = .
+omit =
+    tests/*
+    .venv/*
+    data/*
+
+[report]
+show_missing = True
+skip_empty = True
+fail_under = 90
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:

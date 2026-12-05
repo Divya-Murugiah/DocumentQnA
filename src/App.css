@@ -1,0 +1,279 @@
+.app-shell {
+  width: 100%;
+  max-width: 980px;
+  height: calc(100svh - 32px);
+  max-height: 780px;
+  margin: 16px auto;
+  display: grid;
+  grid-template-rows: 76px 1fr;
+  background: #ffffff;
+  border: 1px solid #dde3e8;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 12px 40px rgba(30, 51, 66, 0.09);
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 24px;
+  border-bottom: 1px solid #e8edef;
+  background: #f9fbfb;
+}
+
+.header-title {
+  min-width: 0;
+}
+
+.brand-mark {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  background: #16207d;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.app-header h1 {
+  margin: 0;
+  color: #172126;
+  font-size: 20px;
+  line-height: 1.2;
+  letter-spacing: 0;
+}
+
+.app-header p {
+  margin: 3px 0 0;
+  color: #6a777c;
+  font-size: 13px;
+}
+
+.login-button {
+  min-height: 38px;
+  margin-left: auto;
+  padding: 0 16px;
+  border: 1px solid #16207d;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #16207d;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.login-button:hover {
+  background: #16207d;
+  color: #ffffff;
+}
+
+.login-button:focus-visible {
+  outline: 3px solid rgba(22, 32, 125, 0.18);
+  outline-offset: 2px;
+}
+
+.chat-panel {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: 1fr auto;
+}
+
+.messages {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px;
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.94), rgba(255, 255, 255, 0.94)),
+    repeating-linear-gradient(0deg, #edf2f1 0, #edf2f1 1px, transparent 1px, transparent 24px);
+}
+
+.message {
+  width: fit-content;
+  max-width: 72%;
+  margin-bottom: 12px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.message.assistant {
+  margin-right: auto;
+  background: #edf4f2;
+  color: #31433f;
+  border: 1px solid #ddeae7;
+}
+
+.message.user {
+  margin-left: auto;
+  background: #16207d;
+  color: #ffffff;
+}
+
+.composer {
+  padding: 14px 16px;
+  border-top: 1px solid #e5eaec;
+  background: #ffffff;
+}
+
+.file-chip {
+  width: fit-content;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid #d7e4e1;
+  border-radius: 6px;
+  background: #f4f8f7;
+  color: #36514c;
+  font-size: 12px;
+}
+
+.file-chip span {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-chip button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #64736f;
+  cursor: pointer;
+}
+
+.composer-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.attach-button,
+.send-button {
+  min-height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.attach-button {
+  padding: 0 13px;
+  border: 1px solid #cfd9d7;
+  background: #ffffff;
+  color: #445651;
+}
+
+.attach-button input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.question-input {
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border: 1px solid #cfd9d7;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #172126;
+  font: inherit;
+  font-size: 14px;
+}
+
+.question-input:focus {
+  border-color: #16207d;
+  outline: 3px solid #16207d;
+}
+
+.send-button {
+  padding: 0 18px;
+  border: 1px solid #16207d;
+  background: #16207d;
+  color: #ffffff;
+}
+
+.attach-button:focus-within {
+  outline: 3px solid rgba(22, 125, 115, 0.12);
+  border-color: #16207d;
+}
+
+@media (max-width: 700px) {
+  .app-shell {
+    height: 100svh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .app-header {
+    height: 68px;
+    padding: 0 16px;
+  }
+
+  .brand-mark {
+    width: 36px;
+    height: 36px;
+  }
+
+  .app-header p {
+    display: none;
+  }
+
+  .login-button {
+    min-height: 36px;
+    padding: 0 12px;
+  }
+
+  .messages {
+    padding: 18px 12px;
+  }
+
+  .message {
+    max-width: 86%;
+  }
+
+  .composer {
+    padding: 10px;
+  }
+
+  .composer-row {
+    grid-template-columns: 42px minmax(0, 1fr) auto;
+  }
+
+  .attach-button {
+    width: 42px;
+    padding: 0;
+    overflow: hidden;
+    color: transparent;
+  }
+
+  .attach-button::before {
+    content: '+';
+    color: #445651;
+    font-size: 22px;
+    line-height: 1;
+  }
+
+  .send-button {
+    padding: 0 12px;
+  }
+}
