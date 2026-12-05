@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": { "value": "${AZURE_ENV_NAME}" },
+    "location": { "value": "${AZURE_LOCATION}" },
+    "principalId": { "value": "${AZURE_PRINCIPAL_ID}" },
+    "staticWebAppLocation": { "value": "${STATIC_WEB_APP_LOCATION=eastus2}" },
+    "chatModelName": { "value": "${CHAT_MODEL_NAME=gpt-4.1}" },
+    "chatModelVersion": { "value": "${CHAT_MODEL_VERSION=2025-04-14}" },
+    "embeddingModelName": { "value": "${EMBEDDING_MODEL_NAME=text-embedding-3-large}" },
+    "embeddingModelVersion": { "value": "${EMBEDDING_MODEL_VERSION=1}" },
+    "searchSku": { "value": "${SEARCH_SKU=basic}" },
+    "semanticRankerPlan": { "value": "${SEMANTIC_RANKER_PLAN=free}" },
+    "appServiceSku": { "value": "${APP_SERVICE_SKU=P0v3}" },
+    "extractor": { "value": "${EXTRACTOR=local}" },
+    "authEnabled": { "value": "${AUTH_ENABLED=false}" },
+    "authTenantId": { "value": "${AUTH_TENANT_ID}" },
+    "authApiClientId": { "value": "${AUTH_API_CLIENT_ID}" },
+    "authSpaClientId": { "value": "${AUTH_SPA_CLIENT_ID}" },
+    "additionalCorsOrigins": { "value": "${ADDITIONAL_CORS_ORIGINS=http://localhost:5173}" }
+  }
+}
